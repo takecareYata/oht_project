@@ -1,6 +1,7 @@
 /* ============================================================================
  * xmotion.c — [보드2] X축 이동 (L3)
  *
+ * L3인 이유: 자기 보드의 X축 기능 하나. Z 보드 상태(remote)와 인터록은 모른다.
  * 두 가지 이동 방식:
  *   목표 이동: 원점이 잡혀 있으면 스텝 0(A) 또는 TRAVEL_STEPS(B)까지 가감속 이동.
  *              TIM1 인터럽트가 목표 펄스에서 정확히 멈춘다.
@@ -9,29 +10,27 @@
  * ============================================================================ */
 #include "control.h"
 /* 상태 변수 */
-static control_state_t xmotion_state;
-static control_error_t xmotion_error;
-static uint8_t xmotion_target;          /* 0 = A, 1 = B */
-static uint32_t xmotion_started;        /* 이동 시작 시각 */
-static uint32_t xmotion_ramp;           /* 마지막 가감속 갱신 시각 */
-static uint16_t xmotion_rate;           /* 현재 펄스 주파수 Hz */
-static bool xmotion_referenced;         /* 절대 위치를 알고 있는가 (원점 잡힘) */
-static bool xmotion_seek;               /* true = 센서 탐색 이동 */
-static int32_t xmotion_start_position;  /* 이동 시작 위치 (탐색 거리 제한용) */
+static controlState_e xmotionState;
+static controlError_e xmotionError;
+static uint8_t xmotionTarget;          /* 0 = A, 1 = B */
+static uint32_t xmotionStarted;        /* 이동 시작 시각 */
+static uint32_t xmotionRamp;           /* 마지막 가감속 갱신 시각 */
+static uint16_t xmotionRate;           /* 현재 펄스 주파수 Hz */
+static bool xmotionReferenced;         /* 절대 위치를 알고 있는가 (원점 잡힘) */
+static bool xmotionSeek;               /* true = 센서 탐색 이동 */
+static int32_t xmotionStartPosition;  /* 이동 시작 위치 (탐색 거리 제한용) */
 /* 고장: 정지 후 고장 코드 기록. */
-static void xmotion_Set_Fault(control_error_t error)
+static void xmotion_Set_Fault(controlError_e error)
 {
-    position_Set_Stop();
     stepper_Set_Stop();
-    xmotion_error = error;
-    xmotion_state = CONTROL_ERROR;
+    xmotionError = error;
+    xmotionState = CONTROL_STATE_ERROR;
 }
 /* 완료: 정지 후 DONE. */
 static void xmotion_Set_Done(void)
 {
-    position_Set_Stop();
     stepper_Set_Stop();
-    xmotion_state = CONTROL_DONE;
+    xmotionState = CONTROL_STATE_DONE;
 }
 /* 끝 센서로 절대 위치 보정: A = 0, B = CONFIG_X_TRAVEL_STEPS. */
 static void xmotion_Set_Reference(void)
@@ -43,12 +42,12 @@ static void xmotion_Set_Reference(void)
     if (a && !b)
     {
         stepper_Set_Position(0);
-        xmotion_referenced = true;
+        xmotionReferenced = true;
     }
     else if (b && !a)
     {
         stepper_Set_Position((int32_t)CONFIG_X_TRAVEL_STEPS);
-        xmotion_referenced = true;
+        xmotionReferenced = true;
     }
     else
     {
@@ -67,11 +66,11 @@ static uint32_t xmotion_Get_Brake(uint16_t rate)
  * 남은 펄스가 감속 거리 이하면 감속, 아니면 최고 속도까지 가속. */
 static void xmotion_Set_Ramp(void)
 {
-    uint16_t rate = xmotion_rate;
+    uint16_t rate = xmotionRate;
     /* 탐색 이동은 목표 펄스가 없어 감속 구간이 없다. HOME_MODE 2(조그)만 최고 속도까지 가속,
      * HOME_MODE 1은 CONFIG_X_HOME_HZ 저속 고정. */
-    if (xmotion_seek && (CONFIG_X_HOME_MODE != 2U)) { return; }
-    if (!xmotion_seek && (stepper_Get_Remaining() <= xmotion_Get_Brake(rate)))
+    if (xmotionSeek && (CONFIG_X_HOME_MODE != 2U)) { return; }
+    if (!xmotionSeek && (stepper_Get_Remaining() <= xmotion_Get_Brake(rate)))
     {
         rate = (rate > CONFIG_X_START_HZ + CONFIG_X_ACCEL_HZ) ? (uint16_t)(rate - CONFIG_X_ACCEL_HZ)
                                                              : (uint16_t)CONFIG_X_START_HZ;
@@ -84,28 +83,28 @@ static void xmotion_Set_Ramp(void)
     else
     {
     }
-    if (rate != xmotion_rate)
+    if (rate != xmotionRate)
     {
-        xmotion_rate = rate;
+        xmotionRate = rate;
         stepper_Set_Rate(rate);
     }
 }
 /* 부팅 시: HOME_MODE 0(센서 없음)이면 현재 위치를 A(0)로 간주. */
 void xmotion_Init_State(void)
 {
-    xmotion_state = CONTROL_STOPPED;
-    xmotion_error = CONTROL_OK;
-    xmotion_referenced = (CONFIG_X_HOME_MODE == 0U);
-    xmotion_seek = false;
+    xmotionState = CONTROL_STATE_STOPPED;
+    xmotionError = CONTROL_ERROR_OK;
+    xmotionReferenced = (CONFIG_X_HOME_MODE == 0U);
+    xmotionSeek = false;
 }
 /* 절대 위치를 알고 있는가. */
-bool xmotion_Get_Referenced(void) { return xmotion_referenced; }
+bool xmotion_Get_Referenced(void) { return xmotionReferenced; }
 /* 스텝 위치로 본 정거장 도착: 원점이 잡혀 있고, 펄스가 멈췄고, 이동 중이 아니며,
  * 위치가 정확히 A(0) 또는 B(CONFIG_X_TRAVEL_STEPS). X 정거장 백도어에서 사용. */
 bool xmotion_Get_Station(void)
 {
     int32_t position = stepper_Get_Position();
-    return xmotion_referenced && !stepper_Get_Running() && (xmotion_state != CONTROL_BUSY) &&
+    return xmotionReferenced && !stepper_Get_Running() && (xmotionState != CONTROL_STATE_BUSY) &&
            ((position == 0) || (position == (int32_t)CONFIG_X_TRAVEL_STEPS));
 }
 /* 이동 시작. 이미 목표 센서 위거나 목표 위치면 즉시 완료.
@@ -114,30 +113,29 @@ void xmotion_Set_Target(uint8_t target)
 {
     if (target > 1U)
     {
-        xmotion_Set_Fault(CONTROL_ERR_COMMAND);
+        xmotion_Set_Fault(CONTROL_ERROR_COMMAND);
     }
     else if (sensor_Get_State(0U) && sensor_Get_State(1U))
     {
-        xmotion_Set_Fault(CONTROL_ERR_SENSOR);
+        xmotion_Set_Fault(CONTROL_ERROR_SENSOR);
     }
     else
     {
-        xmotion_target = target;
-        xmotion_error = CONTROL_OK;
+        xmotionTarget = target;
+        xmotionError = CONTROL_ERROR_OK;
         xmotion_Set_Reference();
         if (sensor_Get_State(target))
         {
             xmotion_Set_Done();
             return;
         }
-        xmotion_seek = !xmotion_referenced;
-        xmotion_started = timer_Get_Tick_Ms();
-        xmotion_ramp = xmotion_started;
-        xmotion_start_position = stepper_Get_Position();
-        position_Set_Motion(target);
-        if (xmotion_seek)
+        xmotionSeek = !xmotionReferenced;
+        xmotionStarted = timer_Get_Tick_Ms();
+        xmotionRamp = xmotionStarted;
+        xmotionStartPosition = stepper_Get_Position();
+        if (xmotionSeek)
         {
-            xmotion_rate = CONFIG_X_HOME_HZ;
+            xmotionRate = CONFIG_X_HOME_HZ;
             stepper_Set_Run(target != 0U);
             if (CONFIG_X_HOME_HZ != CONFIG_X_START_HZ) { stepper_Set_Rate(CONFIG_X_HOME_HZ); }
         }
@@ -149,10 +147,10 @@ void xmotion_Set_Target(uint8_t target)
                 xmotion_Set_Done();
                 return;
             }
-            xmotion_rate = CONFIG_X_START_HZ;
+            xmotionRate = CONFIG_X_START_HZ;
             stepper_Set_Goal(goal);
         }
-        xmotion_state = CONTROL_BUSY;
+        xmotionState = CONTROL_STATE_BUSY;
     }
 }
 /* 매 루프: 완료·고장 판정과 가감속.
@@ -164,43 +162,43 @@ void xmotion_Set_Update(void)
     uint32_t now = timer_Get_Tick_Ms();
     /* 위치 보정은 정지 중(또는 아래 도착 시)에만: 센서를 떠나는 동안에는 센서가 아직
      * 감지 상태라 보정하면 카운트가 센서 위치에 묶여 버린다. */
-    if (xmotion_state != CONTROL_BUSY) { xmotion_Set_Reference(); }
-    if (xmotion_state == CONTROL_BUSY)
+    if (xmotionState != CONTROL_STATE_BUSY) { xmotion_Set_Reference(); }
+    if (xmotionState == CONTROL_STATE_BUSY)
     {
-        int32_t moved = stepper_Get_Position() - xmotion_start_position;
+        int32_t moved = stepper_Get_Position() - xmotionStartPosition;
         if (moved < 0) { moved = -moved; }
         if (sensor_Get_State(0U) && sensor_Get_State(1U))
         {
-            xmotion_Set_Fault(CONTROL_ERR_SENSOR);
+            xmotion_Set_Fault(CONTROL_ERROR_SENSOR);
         }
-        else if (sensor_Get_State(xmotion_target))
+        else if (sensor_Get_State(xmotionTarget))
         {
             xmotion_Set_Done();
             xmotion_Set_Reference();
         }
-        else if (!xmotion_seek && !stepper_Get_Running())
+        else if (!xmotionSeek && !stepper_Get_Running())
         {
             /* 목표 펄스 도달: TIM1 인터럽트가 이미 타이머를 멈춤 */
             xmotion_Set_Done();
         }
-        else if ((uint32_t)(now - xmotion_started) >= CONFIG_X_MOVE_TIMEOUT_MS)
+        else if ((uint32_t)(now - xmotionStarted) >= CONFIG_X_MOVE_TIMEOUT_MS)
         {
-            xmotion_Set_Fault(CONTROL_ERR_TIMEOUT);
+            xmotion_Set_Fault(CONTROL_ERROR_TIMEOUT);
         }
-        else if (((uint32_t)(now - xmotion_started) >= CONFIG_RELEASE_TIMEOUT_MS) &&
-                 sensor_Get_State((uint8_t)(1U - xmotion_target)))
+        else if (((uint32_t)(now - xmotionStarted) >= CONFIG_RELEASE_TIMEOUT_MS) &&
+                 sensor_Get_State((uint8_t)(1U - xmotionTarget)))
         {
-            xmotion_Set_Fault(CONTROL_ERR_SENSOR);
+            xmotion_Set_Fault(CONTROL_ERROR_SENSOR);
         }
-        else if (xmotion_seek &&
+        else if (xmotionSeek &&
                  ((uint32_t)moved > (CONFIG_X_TRAVEL_STEPS * (100UL + CONFIG_X_OVERRUN_PERCENT)) / 100UL))
         {
             /* 전체 거리보다 더 갔는데 센서를 못 찾음 */
-            xmotion_Set_Fault(CONTROL_ERR_SENSOR);
+            xmotion_Set_Fault(CONTROL_ERROR_SENSOR);
         }
-        else if ((uint32_t)(now - xmotion_ramp) >= CONFIG_X_ACCEL_INTERVAL_MS)
+        else if ((uint32_t)(now - xmotionRamp) >= CONFIG_X_ACCEL_INTERVAL_MS)
         {
-            xmotion_ramp = now;
+            xmotionRamp = now;
             xmotion_Set_Ramp();
         }
         else
@@ -211,17 +209,16 @@ void xmotion_Set_Update(void)
 /* 정지 (위치 유지). */
 void xmotion_Set_Stop(void)
 {
-    position_Set_Stop();
     stepper_Set_Stop();
-    xmotion_state = CONTROL_STOPPED;
+    xmotionState = CONTROL_STATE_STOPPED;
 }
 /* X 이동 상태. */
-control_state_t xmotion_Get_State(void)
+controlState_e xmotion_Get_State(void)
 {
-    return xmotion_state;
+    return xmotionState;
 }
 /* 마지막 고장 코드. */
-control_error_t xmotion_Get_Error(void)
+controlError_e xmotion_Get_Error(void)
 {
-    return xmotion_error;
+    return xmotionError;
 }

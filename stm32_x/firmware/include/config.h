@@ -8,17 +8,17 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 #include <stdint.h>
-/* 보드 선택: BOARD_ID 1 = Z축·집게, 2 = X축 (Makefile의 BOARD=로 지정).
+/* 보드 선택: CONFIG_BOARD_ID 1 = Z축·집게, 2 = X축 (Makefile의 BOARD=로 지정).
  * CONFIG_AXIS_ID = SPI 프레임의 axis 번호 (X = 1, Z = 2). */
-#ifndef BOARD_ID
-#define BOARD_ID 1
+#ifndef CONFIG_BOARD_ID
+#define CONFIG_BOARD_ID 1
 #endif
-#if BOARD_ID == 1
+#if CONFIG_BOARD_ID == 1
 #define CONFIG_AXIS_ID 2U
-#elif BOARD_ID == 2
+#elif CONFIG_BOARD_ID == 2
 #define CONFIG_AXIS_ID 1U
 #else
-#error Unsupported BOARD_ID
+#error Unsupported CONFIG_BOARD_ID
 #endif
 /* ──────────── X축 (보드2) ──────────── */
 /* 기준값은 TEST.STEP_MOTOR_L298N(TB6600 벤치 코드)과 같다:
@@ -26,10 +26,10 @@
  * CONFIG_X_MICROSTEP은 TB6600 DIP 스위치(SW1~3) 설정(1/2/4/8/16/32)과 반드시 일치시킨다. */
 #define CONFIG_X_MICROSTEP 2U
 #define CONFIG_X_PULSES_PER_REV (200UL * CONFIG_X_MICROSTEP)
-/* A → B 거리(펄스). 조그 실측 약 59,280펄스(148.2회전) → 148회전 = 59,200.
+/* A → B 거리(펄스). 조그(tools/jetson_x_jog.c) 실측 약 59,280펄스(148.2회전) → 148회전 = 59,200 (보정 완료).
  * 보정식: 이동거리 mm / 리드 mm/회전 × CONFIG_X_PULSES_PER_REV */
 #define CONFIG_X_TRAVEL_STEPS (148UL * CONFIG_X_PULSES_PER_REV)
-/* 원점 방식
+/* 원점 방식 (기본 1: X A/B 센서 설치됨. Makefile의 X_HOME=으로 바꾼다)
  * 0: 센서 없음. 전원 인가 시 위치 0(= A)이라고 가정 → 켜기 전에 캐리지를 손으로 A에 둘 것.
  *    X_MOVE 0/1 = 스텝 0 / TRAVEL_STEPS로 이동.
  * 1: PC0 Home 센서 사용. 센서를 보기 전에는 위치 모름 → RECOVER(또는 X_MOVE 0)가
@@ -39,7 +39,7 @@
  * 두 방식 모두 A/B 센서가 감지되면 멈추고 위치를 보정하므로, 센서를 나중에 달아도
  * 코드 변경이 필요 없다. */
 #ifndef CONFIG_X_HOME_MODE
-#define CONFIG_X_HOME_MODE 0U
+#define CONFIG_X_HOME_MODE 1U
 #endif
 /* 센서 탐색 이동이 TRAVEL_STEPS보다 이만큼(%) 더 가도 센서가 없으면 고장. */
 #define CONFIG_X_OVERRUN_PERCENT 10UL
@@ -60,11 +60,13 @@
 #define CONFIG_X_MOVE_TIMEOUT_MS 30000UL  /* X 이동 최대 시간 (A→B 약 15.3 s @ 4000 Hz) */
 #define CONFIG_RELEASE_TIMEOUT_MS 1500UL  /* 출발 센서가 이 시간 뒤에도 감지 → SENSOR */
 #define CONFIG_SENSOR_DEBOUNCE_MS 10UL    /* 센서 값이 이만큼 안정돼야 반영 */
+#define CONFIG_GRIP_CONTACT_FAULT_MS 30UL /* NO/NC가 모두 High/Low인 상태의 허용 시간 */
 #define CONFIG_GRIP_TIMEOUT_MS 3000UL     /* 집게 열기/닫기 최대 시간 → 넘으면 GRIP */
 /* ──────────── 집게 (보드1) ────────────
  * 28BYJ-48 + ULN2003 (IN1~IN4 = PA8, PA9, PA10, PB4), 하프스텝, 출력축 1회전 ≈ 4096스텝.
  * 스텝 0 = 열림이며 전원 인가 시 열려 있다고 가정 → Z 보드 켜기 전에 손으로 열 것.
- * 닫기는 PC2 접촉 스위치까지 진행, CONFIG_GRIP_CLOSE_MAX_STEPS 안에 접촉이 없으면 GRIP 고장.
+ * 닫기는 양쪽 KW-10R 접촉까지 진행(왼쪽 PC2/3, 오른쪽 PC5/6 = NO/NC).
+ * CONFIG_GRIP_CLOSE_MAX_STEPS 안에 양쪽 접촉이 없으면 GRIP 고장.
  * 열기는 스텝 0으로 복귀. */
 #define CONFIG_GRIP_STEP_MS 2UL              /* 스텝 간격: 2 ms = 초당 500 하프스텝 */
 #define CONFIG_GRIP_CLOSE_MAX_STEPS 1024UL   /* [미보정] 닫기 최대 스텝 = 출력축 1/4회전 */
@@ -104,8 +106,25 @@
  * 논리 0 = A(홈)·Z 상승, 논리 1 = B(로드포트)·Z 하강. 실제 회전이 반대면 1로 바꾼다. */
 #define CONFIG_X_REVERSE 0U
 #define CONFIG_Z_REVERSE 0U
-/* PC0/1/2는 내부 풀업 + Low = 감지. 1이 아니면 세 입력 모두 High = 감지로 바뀐다. */
-#define CONFIG_SENSOR_ACTIVE_LOW 1U
+/* Z 액추에이터 2(L298N 채널 B, OUT3/OUT4)만 액추에이터 1과 반대로 움직이면 1. */
+#define CONFIG_Z2_REVERSE 0U
+/* 끝 센서 입력 극성·사용 여부. bit0 = PC0, bit1 = PC1. 입력은 내부 풀업.
+ * Z 집게 NO/NC 입력은 별도 고정 해석하며 아래 마스크로 끌 수 없다.
+ * ACTIVE_LOW_MASK: 1 = Low가 감지 (GND로 닫히는 스위치, 슬롯이 빌 때 Low인 센서)
+ *                  0 = High가 감지 (포토인터럽터 C→핀, E→GND 직결: 가리면 수광부가 꺼져 High)
+ * USED_MASK: 0인 입력은 항상 "미감지"로 읽는다. 풀업 때문에 High = 감지인 입력이 비어 있으면
+ *   늘 감지로 읽히므로(정거장 비트가 켜져 위험), 달지 않은 센서는 반드시 0으로 둔다. */
+#if CONFIG_BOARD_ID == 1
+#define CONFIG_SENSOR_ACTIVE_LOW_MASK 0x03U /* Z 상단·하단: Low = 감지 */
+#ifndef CONFIG_SENSOR_USED_MASK
+#define CONFIG_SENSOR_USED_MASK 0x03U
+#endif
+#else
+#define CONFIG_SENSOR_ACTIVE_LOW_MASK 0x04U /* A·B 포토인터럽터(ES92B4): 가리면 감지 */
+#ifndef CONFIG_SENSOR_USED_MASK
+#define CONFIG_SENSOR_USED_MASK 0x03U /* A(Home, PC0) + B(Load Port, PC1). B를 떼면 0x01U */
+#endif
+#endif
 /* X 정지 시 코일 유지(홀드). 기본 0 = 정지하면 해제. 전류·온도 확인 후에만 1로. */
 #define CONFIG_X_HOLD_ON_STOP 0U
 /* 컴파일 시 설정값 범위 검사: 백도어 완료가 안전 제한보다 먼저 와야 한다 */

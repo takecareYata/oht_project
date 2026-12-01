@@ -22,12 +22,13 @@ void SystemInit(void)
 }
 
 /* Newlib의 __libc_init_array가 .init_array 실행 전에 부르는 훅.
+ * 이름을 newlib가 정하므로 명명 규칙 6-a 예외 (6-c의 '_' 시작 금지 대상 아님).
  * C 전용 펌웨어라 할 일이 없다. */
 void _init(void)
 {
 }
 
-/* 치명적 예외 공통 처리: Z L298N ENA(PB0/PB1)를 Low로 내려 모터를 끈 뒤 리셋. */
+/* 치명적 예외 공통 처리: Z L298N ENA·ENB(PB0/PB1)를 Low로 내려 액추에이터 2개를 모두 끈 뒤 리셋. */
 static void system_Set_Fault(void)
 {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;

@@ -3,6 +3,8 @@
  * @brief   [L3 Service] E84 Passive FSM
  * @details CSC : Load Port / CSU : E84 Passive
  *          FOUP 없음 -> 적재(L_REQ), FOUP 있음 -> 반출(U_REQ)
+ *          포트 상태는 E84_Set_Port()로 입력받고, 클램프는 E84_Take_Clamp_Request()로 요청만 내보낸다.
+ *          (로드포트 센서 모듈과의 연결은 L4 lp_app.c 담당)
  */
 #ifndef E84_H
 #define E84_H
@@ -35,21 +37,39 @@ typedef enum
     E84_STATE_WAIT_COMPLETE,
     E84_STATE_WAIT_VALID_OFF,
     E84_STATE_FAULT
-} e84State;
+} e84State_e;
 
 typedef enum
 {
     E84_MODE_NONE = 0,
     E84_MODE_LOAD,
     E84_MODE_UNLOAD
-} e84Mode;
+} e84Mode_e;
 
-void     E84_Init_Pio(void);
-void     E84_Get_Input(void);
+/* 포트 상태 (L4가 센서 판정 결과를 변환해 넣어 줌) */
+typedef enum
+{
+    E84_PORT_UNKNOWN = 0,   /* 판정 전 또는 보류 : 핸드셰이크에 응답하지 않음 */
+    E84_PORT_EMPTY,         /* 비어 있음 : 적재 가능 */
+    E84_PORT_OCCUPIED       /* FOUP 있음 : 반출 가능 */
+} e84Port_e;
+
+/* 클램프 요청 */
+typedef enum
+{
+    E84_CLAMP_NONE = 0,
+    E84_CLAMP_ON,           /* 적재 완료 */
+    E84_CLAMP_OFF           /* 반출 시작 */
+} e84Clamp_e;
+
+void     E84_Init_Fsm(void);
+void     E84_Set_Port(e84Port_e port, bool seated, bool stable);
+e84Clamp_e E84_Take_Clamp_Request(void);
+void     E84_Update_Input(void);
 void     E84_Run_Fsm(void);
 void     E84_Set_Output(uint8_t outMask, bool on);
 bool     E84_Get_Timeout(void);
-e84State E84_Get_State(void);
-e84Mode  E84_Get_Mode(void);
+e84State_e E84_Get_State(void);
+e84Mode_e  E84_Get_Mode(void);
 
 #endif /* E84_H */

@@ -23,11 +23,11 @@ typedef enum
     LOADPORT_STATUS_UNKNOWN = 0,   /* 판정 전 또는 보류 */
     LOADPORT_STATUS_EMPTY,         /* 포트 비어 있음 */
     LOADPORT_STATUS_PRESENT        /* FOUP 있음 */
-} loadportStatus;
+} loadportStatus_e;
 
 void           Loadport_Init_Sensor(void);
 void           Loadport_Run_Sensor(void);
-loadportStatus Loadport_Get_Status(void);
+loadportStatus_e Loadport_Get_Status(void);
 bool           Loadport_Get_Stable(void);
 bool           Loadport_Get_Seat(void);
 void           Loadport_Set_Clamp(bool on);

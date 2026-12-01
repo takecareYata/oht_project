@@ -7,13 +7,15 @@
  *          4) 안착 : 확정 "있음" 상태에서 거리 변화 +-1cm 이내로
  *             1000ms 유지되면 안착 (Loadport_Get_Seat)
  *          5) 클램프 : 구동부 없음, 상태 플래그만 관리
+ *          HC-SR04 드라이버 초기화(Hcsr04_Init_Sensor)는 L4 main.c에서 먼저 수행한다.
  */
 #include "loadport.h"
 #include "hcsr04.h"
-#include "tick.h"
+#include "bsp_tick.h"
+#include "com_time.h"
 
-static loadportStatus loadportConfirmed   = LOADPORT_STATUS_UNKNOWN;
-static loadportStatus loadportCandidate   = LOADPORT_STATUS_UNKNOWN;
+static loadportStatus_e loadportConfirmed   = LOADPORT_STATUS_UNKNOWN;
+static loadportStatus_e loadportCandidate   = LOADPORT_STATUS_UNKNOWN;
 static uint8_t        loadportSameCount   = 0U;
 static uint32_t       loadportMeasureTick = 0U;
 
@@ -24,9 +26,9 @@ static uint32_t loadportSeatTick     = 0U;
 
 static bool loadportClamp = false;
 
-static loadportStatus Loadport_Get_Class(hcsr04Result result, uint16_t distanceMm);
-static void           Loadport_Set_Confirm(loadportStatus rawStatus);
-static void           Loadport_Set_Seat(loadportStatus rawStatus, uint16_t distanceMm, uint32_t nowTick);
+static loadportStatus_e Loadport_Get_Class(hcsr04Result_e result, uint16_t distanceMm);
+static void           Loadport_Update_Confirm(loadportStatus_e rawStatus);
+static void           Loadport_Update_Seat(loadportStatus_e rawStatus, uint16_t distanceMm, uint32_t nowTick);
 
 void Loadport_Init_Sensor(void)
 {
@@ -37,36 +39,35 @@ void Loadport_Init_Sensor(void)
     loadportSeated       = false;
     loadportClamp        = false;
 
-    Hcsr04_Init_Sensor();
-    loadportMeasureTick = Tick_Get_Ms();
-    Hcsr04_Set_Trigger();
+    loadportMeasureTick = Bsp_Tick_Get_Ms();
+    Hcsr04_Start_Measure();
 }
 
 /* 메인 루프에서 매번 호출 : 60ms마다 결과 처리 후 다음 측정 시작 */
 void Loadport_Run_Sensor(void)
 {
-    uint32_t       nowTick = Tick_Get_Ms();
+    uint32_t       nowTick = Bsp_Tick_Get_Ms();
     uint16_t       distanceMm = 0U;
-    hcsr04Result   result;
-    loadportStatus rawStatus;
+    hcsr04Result_e   result;
+    loadportStatus_e rawStatus;
 
-    if ((nowTick - loadportMeasureTick) >= LOADPORT_MEASURE_MS)
+    if (Com_Time_Get_Expired(nowTick, loadportMeasureTick, LOADPORT_MEASURE_MS) == true)
     {
-        result = Hcsr04_Get_Distance(&distanceMm);
+        result = Hcsr04_Read_Distance(&distanceMm);
 
         if (result != HCSR04_RESULT_NONE)
         {
             rawStatus = Loadport_Get_Class(result, distanceMm);
-            Loadport_Set_Confirm(rawStatus);
-            Loadport_Set_Seat(rawStatus, distanceMm, nowTick);
+            Loadport_Update_Confirm(rawStatus);
+            Loadport_Update_Seat(rawStatus, distanceMm, nowTick);
         }
 
         loadportMeasureTick = nowTick;
-        Hcsr04_Set_Trigger();
+        Hcsr04_Start_Measure();
     }
 }
 
-loadportStatus Loadport_Get_Status(void)
+loadportStatus_e Loadport_Get_Status(void)
 {
     return loadportConfirmed;
 }
@@ -95,9 +96,9 @@ bool Loadport_Get_Clamp(void)
 }
 
 /* 측정값 1회 분류 */
-static loadportStatus Loadport_Get_Class(hcsr04Result result, uint16_t distanceMm)
+static loadportStatus_e Loadport_Get_Class(hcsr04Result_e result, uint16_t distanceMm)
 {
-    loadportStatus rawStatus = LOADPORT_STATUS_UNKNOWN;
+    loadportStatus_e rawStatus = LOADPORT_STATUS_UNKNOWN;
 
     if (result == HCSR04_RESULT_NO_ECHO)
     {
@@ -120,7 +121,7 @@ static loadportStatus Loadport_Get_Class(hcsr04Result result, uint16_t distanceM
 }
 
 /* 3회 연속 동일 분류 시 확정, 보류 구간은 확정값 유지 */
-static void Loadport_Set_Confirm(loadportStatus rawStatus)
+static void Loadport_Update_Confirm(loadportStatus_e rawStatus)
 {
     if (rawStatus == loadportCandidate)
     {
@@ -143,7 +144,7 @@ static void Loadport_Set_Confirm(loadportStatus rawStatus)
 }
 
 /* 안착 판정 : 확정 "있음" + 거리 안정 + 유지 시간 */
-static void Loadport_Set_Seat(loadportStatus rawStatus, uint16_t distanceMm, uint32_t nowTick)
+static void Loadport_Update_Seat(loadportStatus_e rawStatus, uint16_t distanceMm, uint32_t nowTick)
 {
     uint16_t diffMm;
 
@@ -169,7 +170,7 @@ static void Loadport_Set_Seat(loadportStatus rawStatus, uint16_t distanceMm, uin
                 loadportSeatTick  = nowTick;
                 loadportSeated    = false;
             }
-            else if ((nowTick - loadportSeatTick) >= LOADPORT_SEAT_SETTLE_MS)
+            else if (Com_Time_Get_Expired(nowTick, loadportSeatTick, LOADPORT_SEAT_SETTLE_MS) == true)
             {
                 loadportSeated = true;
             }

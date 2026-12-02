@@ -5,7 +5,8 @@
  * 28BYJ-48 스텝모터로 열고 닫는다. 양쪽 KW-10R의 NO/NC 조합으로 접촉을 확인한다.
  *   닫기: 두 스위치가 모두 눌릴 때까지 스텝 → 파지 완료
  *   열기: 스텝 0(전원 인가 시 열림 위치)까지 복귀 → 두 스위치 모두 해제 확인
- * 움직이지 않을 때는 항상 코일 전류를 끈다 (기어가 위치 유지).
+ * 파지가 확인되면 코일 전류를 유지해, 이송 중에도 닫힘 토크를 유지한다.
+ * 열림 완료·정지·오류에서는 코일 전류를 끈다.
  * ============================================================================ */
 #include "control.h"
 /* 상태 변수 */
@@ -14,12 +15,17 @@ static controlError_e gripperError;
 static bool gripperClose;      /* 진행 중 방향: true = 닫기 */
 static bool gripperHolding;    /* 접촉 확인된 파지 상태 */
 static bool gripperOpened;     /* 열기 완료 확인됨 (닫기 전 필수 조건) */
+static bool gripperContacted;  /* 닫기 중 양쪽 접촉을 처음 확인함 */
+static uint32_t gripperPostContactSteps; /* 접촉 뒤 추가 닫기 완료 스텝 수 */
 static uint32_t gripperStarted; /* 동작 시작 시각 (시간 초과 판정) */
 static uint32_t gripperLast;    /* 마지막 스텝 시각 */
-/* 동작 종료 공통: 코일 off 후 결과 상태 기록. */
+/* 동작 종료 공통: 파지 완료만 코일을 유지하고, 나머지는 코일을 끈 뒤 결과 상태를 기록한다. */
 static void gripper_Set_Result(controlState_e state, controlError_e error)
 {
-    gripstep_Set_Release();
+    if (!((state == CONTROL_STATE_DONE) && gripperHolding))
+    {
+        gripstep_Set_Release();
+    }
     gripperState = state;
     if (error != CONTROL_ERROR_OK) { gripperError = error; }
 }
@@ -40,13 +46,15 @@ void gripper_Set_Target(bool close)
         gripperState = CONTROL_STATE_BUSY;
         gripperHolding = false;
         gripperOpened = false;
+        gripperContacted = false;
+        gripperPostContactSteps = 0U;
 #if CONFIG_Z_TIMED != 0U
         if (!close) { sensor_Set_Virtual(2U, false); } /* 백도어: 가상 접촉 해제 */
 #endif
     }
 }
 /* 매 루프: CONFIG_GRIP_STEP_MS마다 최대 1스텝 (밀린 스텝을 몰아서 밟지 않음).
- * 닫기: 접촉 스위치 감지 → 파지 완료 / 최대 스텝 또는 시간 초과 → GRIP 고장
+ * 닫기: 접촉 스위치 감지 → 추가 20스텝 → 파지 완료 / 최대 스텝 또는 시간 초과 → GRIP 고장
  * 열기: 스텝 0 도달 → 스위치가 풀려 있으면 완료, 눌려 있으면 GRIP 고장 */
 void gripper_Set_Update(void)
 {
@@ -70,29 +78,52 @@ void gripper_Set_Update(void)
                 sensor_Set_Virtual(2U, true);
             }
 #endif
-            if (sensor_Get_State(2U))
+            if (!gripperContacted && sensor_Get_State(2U))
             {
-                gripperHolding = true;
-                gripper_Set_Result(CONTROL_STATE_DONE, CONTROL_ERROR_OK);
+                gripperContacted = true;
+            }
+            if (gripperContacted)
+            {
+                if (!sensor_Get_State(2U) ||
+                    (gripstep_Get_Position() >= (int32_t)CONFIG_GRIP_CLOSE_MAX_STEPS))
+                {
+                    gripper_Set_Result(CONTROL_STATE_ERROR, CONTROL_ERROR_GRIP);
+                }
+                else if (gripperPostContactSteps >= CONFIG_GRIP_CONTACT_EXTRA_STEPS)
+                {
+                    gripperHolding = true;
+                    gripper_Set_Result(CONTROL_STATE_DONE, CONTROL_ERROR_OK);
+                }
+                else if (step_due)
+                {
+                    gripperLast = now;
+                    gripstep_Set_Step(true);
+                    gripperPostContactSteps++;
+                }
+                else
+                {
+                }
             }
 #if CONFIG_Z_TIMED == 2U
             /* Z 백도어(버튼 모드): CLOSE_STEPS까지만 닫고 그 자리에서 B1을 기다린다.
              * 대기 제한은 CONFIG_MOVE_TIMEOUT_MS (넘으면 GRIP 고장). */
-            else if (elapsed >= CONFIG_MOVE_TIMEOUT_MS)
+            else if (!gripperContacted && (elapsed >= CONFIG_MOVE_TIMEOUT_MS))
             {
                 gripper_Set_Result(CONTROL_STATE_ERROR, CONTROL_ERROR_GRIP);
             }
-            else if (gripstep_Get_Position() >= (int32_t)CONFIG_GRIP_CLOSE_STEPS)
+            else if (!gripperContacted &&
+                     (gripstep_Get_Position() >= (int32_t)CONFIG_GRIP_CLOSE_STEPS))
             {
             }
 #else
-            else if ((elapsed >= CONFIG_GRIP_TIMEOUT_MS) ||
+            else if (!gripperContacted && ((elapsed >= CONFIG_GRIP_TIMEOUT_MS) ||
                      (gripstep_Get_Position() >= (int32_t)CONFIG_GRIP_CLOSE_MAX_STEPS))
+                    )
             {
                 gripper_Set_Result(CONTROL_STATE_ERROR, CONTROL_ERROR_GRIP);
             }
 #endif
-            else if (step_due)
+            else if (!gripperContacted && step_due)
             {
                 gripperLast = now;
                 gripstep_Set_Step(true);

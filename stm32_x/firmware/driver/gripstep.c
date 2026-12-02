@@ -27,7 +27,7 @@ void gripstep_Set_Step(bool close)
     bsp_Set_Grip_Phase(gripstepPatterns[gripstepPhase]);
     gripstepPosition += close ? 1 : -1;
 }
-/* 코일 전부 off. 1:64 기어가 전류 없이도 집게 위치를 유지한다. */
+/* 코일 전부 off. 열림 완료·정지·오류 시 호출한다. */
 void gripstep_Set_Release(void)
 {
     bsp_Set_Grip_Phase(0U);

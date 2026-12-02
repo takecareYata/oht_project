@@ -53,7 +53,7 @@
 #define CONFIG_X_STATION_STEPS 0U
 #endif
 /* ──────────── 공통 시간 값 ──────────── */
-#define CONFIG_Z_TRAVEL_MS 10000UL        /* [미보정] Z 전체 스트로크 시간 (위치 표시용 추정) */
+#define CONFIG_Z_TRAVEL_MS 9000UL         /* [미보정] Z 전체 스트로크 시간 (위치 표시용 추정) */
 #define CONFIG_CLOCK_HZ 16000000UL        /* 코어 클록: 리셋 기본 HSI 16 MHz, PLL 없음 */
 #define CONFIG_COMM_TIMEOUT_MS 500UL      /* ARM 중 유효 요청이 이만큼 없으면 LINK 정지 */
 #define CONFIG_MOVE_TIMEOUT_MS 15000UL    /* Z 이동·집게 대기 최대 시간 → 넘으면 TIMEOUT */
@@ -66,10 +66,12 @@
  * 28BYJ-48 + ULN2003 (IN1~IN4 = PA8, PA9, PA10, PB4), 하프스텝, 출력축 1회전 ≈ 4096스텝.
  * 스텝 0 = 열림이며 전원 인가 시 열려 있다고 가정 → Z 보드 켜기 전에 손으로 열 것.
  * 닫기는 양쪽 KW-10R 접촉까지 진행(왼쪽 PC2/3, 오른쪽 PC5/6 = NO/NC).
- * CONFIG_GRIP_CLOSE_MAX_STEPS 안에 양쪽 접촉이 없으면 GRIP 고장.
+ * 접촉 후 CONFIG_GRIP_CONTACT_EXTRA_STEPS만큼 더 닫아 파지력을 확보한다.
+ * CONFIG_GRIP_CLOSE_MAX_STEPS 안에 양쪽 접촉이 없거나, 추가 닫기 중 이 한계에 닿으면 GRIP 고장.
  * 열기는 스텝 0으로 복귀. */
 #define CONFIG_GRIP_STEP_MS 2UL              /* 스텝 간격: 2 ms = 초당 500 하프스텝 */
 #define CONFIG_GRIP_CLOSE_MAX_STEPS 1024UL   /* [미보정] 닫기 최대 스텝 = 출력축 1/4회전 */
+#define CONFIG_GRIP_CONTACT_EXTRA_STEPS 20UL /* 접촉 확인 후 추가 닫기 하프스텝 (약 40 ms) */
 #define CONFIG_GRIP_REVERSE 0U               /* 닫는 방향이 반대로 돌면 1 */
 /* ──────────── Z 백도어 (보드1, 벤치 시험 전용, 기본 0 = 꺼짐) ────────────
  * Z 포토인터럽터와 집게 접촉 스위치 없이 PICK/PLACE를 돌리기 위한 모드.
@@ -86,8 +88,8 @@
 #ifndef CONFIG_Z_TIMED
 #define CONFIG_Z_TIMED 0U
 #endif
-#define CONFIG_Z_UP_MS 10000UL               /* [미보정] 상승 시간: 전체 스트로크 + 여유 */
-#define CONFIG_Z_DOWN_MS 10000UL             /* [미보정] 하강 시간: 전체 스트로크 + 여유 */
+#define CONFIG_Z_UP_MS 9000UL                /* [미보정] 상승 시간: 전체 스트로크 + 여유 */
+#define CONFIG_Z_DOWN_MS 9000UL              /* [미보정] 하강 시간: 전체 스트로크 + 여유 */
 #define CONFIG_GRIP_CLOSE_STEPS 512UL        /* [미보정] 닫기 스텝 수 (약 1초) */
 #define CONFIG_BUTTON_DEBOUNCE_MS 20UL       /* B1 버튼 디바운스 */
 /* ──────────── X 속도 (TB6600 PUL 입력 기준 Hz) ────────────
@@ -115,9 +117,13 @@
  * USED_MASK: 0인 입력은 항상 "미감지"로 읽는다. 풀업 때문에 High = 감지인 입력이 비어 있으면
  *   늘 감지로 읽히므로(정거장 비트가 켜져 위험), 달지 않은 센서는 반드시 0으로 둔다. */
 #if CONFIG_BOARD_ID == 1
-#define CONFIG_SENSOR_ACTIVE_LOW_MASK 0x03U /* Z 상단·하단: Low = 감지 */
+#define CONFIG_SENSOR_ACTIVE_LOW_MASK 0x00U /* Z TOP/BOTTOM: Low = 비어 있음, High = 가림 */
 #ifndef CONFIG_SENSOR_USED_MASK
+#if CONFIG_Z_TIMED == 1U
+#define CONFIG_SENSOR_USED_MASK 0x00U /* 시간 모드: 물리 끝 센서 대신 가상 도착 사용 */
+#else
 #define CONFIG_SENSOR_USED_MASK 0x03U
+#endif
 #endif
 #else
 #define CONFIG_SENSOR_ACTIVE_LOW_MASK 0x04U /* A·B 포토인터럽터(ES92B4): 가리면 감지 */
